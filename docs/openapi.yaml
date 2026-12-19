@@ -1,0 +1,733 @@
+openapi: 3.1.0
+info:
+  title: Rui API — contrato em evolução
+  version: 0.2.0-draft
+  description: |
+    Contrato preliminar. Handlers financeiros existem para integração e testes,
+    incluindo escrita condicional de lançamentos, ocorrências e categorias.
+    Há servidor executável apenas para desenvolvimento em loopback,
+    com identidade e dados fictícios. Não há verificador Cognito nem sessão
+    distribuída de produção; não disponibilizar publicamente.
+    O servidor local conecta os handlers a um armazenamento fictício em memória,
+    reiniciado a cada execução. A autenticação local é simulada.
+    A identificação e a renovação da sessão com inatividade de 20 minutos
+    e a exclusão de conta ainda precisam de implementação e validação. A paginação
+    de leitura detecta alterações, mas ainda precisa ser validada com o frontend. O
+    bearer JWT sozinho não satisfaz o requisito de inatividade.
+    As operações de escrita usam X-Expected-Revision para indicar
+    conflito. Criações usam revisão de /write-context; edições usam a revisão
+    obtida do recurso. Escritas exigem Idempotency-Key e, após resultado
+    desconhecido, devem ser repetidas com os mesmos cabeçalhos e corpo.
+servers:
+  - url: /api/v1
+security:
+  - cognito: []
+    deviceSession: []
+paths:
+  /_dev/register:
+    servers: [{ url: / }]
+    post:
+      summary: Criar conta fictícia local e iniciar sessão
+      x-rui-implementation: development-only
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                email: { type: string, format: email, maxLength: 254 }
+                password: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        '201': { $ref: '#/components/responses/DevelopmentSession' }
+        '400': { description: Dados inválidos }
+        '409': { description: E-mail já cadastrado }
+        '503': { description: Limite ou indisponibilidade }
+  /_dev/login:
+    servers: [{ url: / }]
+    post:
+      summary: Entrar em conta fictícia local
+      x-rui-implementation: development-only
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                password: { type: string, minLength: 8, maxLength: 256 }
+      responses:
+        '200': { $ref: '#/components/responses/DevelopmentSession' }
+        '400': { description: Dados inválidos }
+        '401': { description: Credenciais inválidas }
+        '503': { description: Sessão indisponível }
+  /_dev/logout:
+    servers: [{ url: / }]
+    post:
+      summary: Revogar a sessão fictícia do dispositivo
+      x-rui-implementation: development-only
+      security:
+        - localDevBearer: []
+          deviceSession: []
+      responses:
+        '204': { description: Sessão revogada }
+        '401': { description: Sessão inválida ou expirada }
+  /_dev/session:
+    servers:
+      - url: /
+    post:
+      summary: Criar sessão fictícia local por dispositivo
+      description: |
+        Disponível apenas no servidor local, com o bearer fictício configurado.
+        A resposta contém o segredo da sessão; enviá-lo como X-Device-Session
+        nas rotas /api/v1. Não armazenar ou registrar o segredo em logs.
+      x-rui-implementation: development-only
+      security:
+        - localDevBearer: []
+      responses:
+        '200':
+          description: Sessão fictícia criada
+          headers:
+            Cache-Control: { schema: { type: string, example: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deviceSession]
+                properties: { deviceSession: { type: string } }
+        '401': { description: Bearer fictício inválido ou ausente }
+        '503': { description: Não foi possível criar a sessão fictícia }
+  /planning/{month}:
+    parameters:
+      - $ref: '#/components/parameters/Month'
+    get:
+      summary: Consultar planejamento do mês
+      x-rui-implementation: handler-and-local-server
+      description: Totais e blocos incluem todos os lançamentos ativos; marcações não alteram os valores.
+      responses:
+        '200':
+          description: Planejamento
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Planning' }
+              example:
+                revision: 'd1e2'
+                month: '2026-12'
+                period: { from: '2026-12-01', to: '2026-12-31' }
+                income: 500000
+                expense: 150000
+                balance: 350000
+                blocks:
+                  - { from: '2026-12-01', to: '2026-12-07', amount: 70000 }
+                  - { from: '2026-12-08', to: '2026-12-14', amount: 70000 }
+                  - { from: '2026-12-15', to: '2026-12-21', amount: 70000 }
+                  - { from: '2026-12-22', to: '2026-12-28', amount: 70000 }
+                  - { from: '2026-12-29', to: '2026-12-31', amount: 70000 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /write-context:
+    get:
+      summary: Obter revisão para criação financeira
+      x-rui-implementation: handler-and-local-server
+      description: Revisão criptografada vinculada à identidade e à época de restauração; use-a como X-Expected-Revision nas criações.
+      responses:
+        '200': { $ref: '#/components/responses/RevisionToken' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /entries:
+    get:
+      summary: Listar lançamentos
+      x-rui-implementation: handler-and-local-server
+      description: Ordem por identificador; descarte todas as páginas anteriores se a revisão mudar.
+      parameters:
+        - name: month
+          in: query
+          description: Quando informado, lista as ocorrências ativas no mês.
+          schema: { $ref: '#/components/schemas/Month' }
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Página de lançamentos
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EntryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: Criar lançamento
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody: { $ref: '#/components/requestBodies/Entry' }
+      responses:
+        '201': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /entries/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Consultar recurso e obter revisão para edição
+      x-rui-implementation: handler-and-local-server
+      description: Retorna os dados da série sem as marcações e exceções; obtenha esses estados na listagem.
+      responses:
+        '200': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      summary: Editar série ou lançamento pontual
+      x-rui-implementation: handler-and-local-server
+      requestBody: { $ref: '#/components/requestBodies/Entry' }
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { $ref: '#/components/responses/Entry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+    delete:
+      summary: Excluir lançamento ou série inteira
+      x-rui-implementation: handler-and-local-server
+      description: |
+        Remove logicamente a série e limpa filhos em lotes limitados. 204 confirma a
+        limpeza dos filhos; um marcador impede reutilizar o identificador. Caso a
+        limpeza não termine, 503 exige repetir a requisição com revisão e chave originais.
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Excluído }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /entries/{id}/occurrences/{month}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+      - $ref: '#/components/parameters/Month'
+    get:
+      summary: Consultar recurso e obter revisão para edição
+      x-rui-implementation: handler-and-local-server
+      description: Retorna apenas a revisão da ocorrência. Consulte a lista para obter marcações efetivas após as regras de série.
+      responses:
+        '200': { $ref: '#/components/responses/RevisionToken' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    delete:
+      summary: Excluir ocorrência mensal de uma série
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Ocorrência excluída }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /entries/{id}/status/{month}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+      - $ref: '#/components/parameters/Month'
+    put:
+      summary: Marcar como pago ou recebido no mês
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Marcação registrada }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+    delete:
+      summary: Remover marcação do mês
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Marcação removida }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /categories:
+    get:
+      summary: Listar categorias, inclusive arquivadas
+      x-rui-implementation: handler-and-local-server
+      description: Ordem por identificador; descarte todas as páginas anteriores se a revisão mudar.
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Página de categorias
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CategoryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    post:
+      summary: Criar categoria
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody: { $ref: '#/components/requestBodies/Category' }
+      responses:
+        '201': { $ref: '#/components/responses/Category' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /categories/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ID'
+    get:
+      summary: Consultar recurso e obter revisão para edição
+      x-rui-implementation: handler-and-local-server
+      responses:
+        '200': { $ref: '#/components/responses/Category' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      summary: Editar categoria ativa sem alterar seu tipo
+      x-rui-implementation: handler-and-local-server
+      requestBody: { $ref: '#/components/requestBodies/Category' }
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { $ref: '#/components/responses/Category' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+    delete:
+      summary: Arquivar categoria preservando histórico
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '204': { description: Arquivada }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /periods/{month}:
+    parameters:
+      - $ref: '#/components/parameters/Month'
+    get:
+      summary: Obter período efetivo e revisão própria do mês
+      x-rui-implementation: handler-and-local-server
+      responses:
+        '200': { $ref: '#/components/responses/PeriodVersion' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+    put:
+      summary: Definir período personalizado de até 366 dias inclusivos
+      x-rui-implementation: handler-and-local-server
+      description: Após resultado desconhecido, repita o mesmo método, mês, corpo, revisão original e chave de idempotência; não gere uma chave nova.
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Period' }
+      responses:
+        '200': { $ref: '#/components/responses/PeriodVersion' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+    delete:
+      summary: Restaurar período civil padrão
+      x-rui-implementation: handler-and-local-server
+      description: Após resultado desconhecido, repita o mesmo método, mês, revisão original e chave de idempotência.
+      parameters:
+        - $ref: '#/components/parameters/Revision'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200': { $ref: '#/components/responses/PeriodVersion' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+        '503': { $ref: '#/components/responses/OutcomeUnknown' }
+  /analysis/expenses:
+    get:
+      summary: Analisar gastos previstos por categoria no intervalo inclusivo
+      x-rui-implementation: handler-and-local-server
+      parameters:
+        - { name: from, in: query, required: true, schema: { $ref: '#/components/schemas/Month' } }
+        - { name: to, in: query, required: true, schema: { $ref: '#/components/schemas/Month' } }
+      responses:
+        '200':
+          description: Totais por categoria, incluindo arquivadas
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision, items]
+                properties:
+                  revision: { type: string }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [category, amount]
+                      properties:
+                        category: { $ref: '#/components/schemas/Category' }
+                        amount: { type: integer, format: int64, description: Total em centavos }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /sync/revision:
+    get:
+      summary: Consultar revisão financeira sem renovar a sessão
+      x-rui-implementation: handler-and-local-server
+      description: A verificação automática não constitui atividade; respostas não devem ser armazenadas em cache.
+      responses:
+        '200':
+          description: Revisão atual
+          headers:
+            Cache-Control: { schema: { type: string, example: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [revision]
+                properties: { revision: { type: string } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /session/activity:
+    post:
+      summary: Registrar interação na sessão do dispositivo
+      x-rui-implementation: development-only
+      description: Cliques, digitação e interações equivalentes contam como atividade; verificações automáticas não. Sessões expiradas ou revogadas não são reativadas.
+      responses:
+        '204': { description: Atividade registrada }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /account:
+    delete:
+      summary: Solicitar exclusão de conta
+      description: |
+        Operação retomável. A aceitação não significa remoção concluída; identidade,
+        dados ativos e pendências de retenção de backups precisam ser resolvidos.
+        A consulta de andamento após revogação da sessão ainda precisa ser definida.
+      responses:
+        '202': { description: Exclusão aceita e pendente }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+  /export:
+    get:
+      summary: Exportar dados financeiros em JSON
+      x-rui-implementation: handler-and-local-server
+      description: JSON compatível com o backup v1 do frontend; não inclui importação nem migração.
+      responses:
+        '200':
+          description: Exportação v1
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ExportV1' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '500': { $ref: '#/components/responses/InternalError' }
+components:
+  securitySchemes:
+    cognito: { type: http, scheme: bearer, bearerFormat: JWT }
+    localDevBearer: { type: http, scheme: bearer, description: Segredo fictício configurado exclusivamente no servidor local. }
+    deviceSession: { type: apiKey, in: header, name: X-Device-Session, description: Segredo da sessão de um dispositivo; emissão e armazenamento de produção ainda precisam ser definidos. }
+  parameters:
+    ID: { name: id, in: path, required: true, schema: { type: string, minLength: 1 } }
+    Month: { name: month, in: path, required: true, schema: { $ref: '#/components/schemas/Month' } }
+    Revision:
+      name: X-Expected-Revision
+      in: header
+      required: true
+      description: Revisão opaca observada pelo cliente; escrita desatualizada retorna 409.
+      schema: { type: string, minLength: 1 }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Identificador único entre as operações financeiras da identidade; após falha ou resultado desconhecido, reutilize-o somente na repetição da mesma solicitação e revisão original.
+      schema: { type: string, minLength: 1, maxLength: 128 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string, maxLength: 2048 }
+      description: Cursor assinado com validade de cinco minutos, associado ao usuário, filtro, limite e revisão; não é criptografado. Alteração dos dados retorna 409 e exige reiniciar a leitura.
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+  schemas:
+    ExportV1:
+      type: object
+      required: [version, entries, periods, categories]
+      properties:
+        version: { type: integer, const: 1 }
+        entries: { type: array, maxItems: 10000, items: { $ref: '#/components/schemas/ExportEntryV1' } }
+        periods: { type: object, additionalProperties: { $ref: '#/components/schemas/Period' } }
+        categories: { type: array, maxItems: 5000, items: { $ref: '#/components/schemas/ExportCategoryV1' } }
+      example: { version: 1, entries: [], periods: {}, categories: [] }
+    ExportEntryV1:
+      type: object
+      required: [id, name, kind, amount, frequency, start]
+      properties:
+        id: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        kind: { type: string, enum: [income, expense] }
+        amount: { type: integer, minimum: 1, maximum: 1000000000000 }
+        frequency: { type: string, enum: [once, monthly] }
+        start: { $ref: '#/components/schemas/Month' }
+        end: { anyOf: [{ $ref: '#/components/schemas/Month' }, { const: '' }] }
+        categoryId: { type: string }
+        excludedMonths: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Month' } }
+        paidMonths: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Month' } }
+        receivedMonths: { type: array, uniqueItems: true, items: { $ref: '#/components/schemas/Month' } }
+    ExportCategoryV1:
+      type: object
+      required: [id, name, icon, kind, color, archived]
+      properties:
+        id: { type: string, minLength: 1, maxLength: 100 }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        icon: { type: string }
+        kind: { type: string, enum: [income, expense] }
+        color: { type: string, enum: ['#5489b8', '#a18ac5', '#519a84', '#c58b69', '#c17886', '#69a7ae', '#8e9c62', '#a18b73'] }
+        archived: { type: boolean }
+    Month:
+      type: string
+      pattern: '^(19[0-9]{2}|[2-9][0-9]{3})-(0[1-9]|1[0-2])$'
+      example: '2026-12'
+    Period:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+      example: { from: '2026-12-06', to: '2027-01-02' }
+    PeriodVersion:
+      type: object
+      required: [revision, period, isDefault]
+      properties:
+        revision: { type: string, description: Revisão assinada do período e da época de restauração, vinculada à identidade e ao mês. }
+        period: { $ref: '#/components/schemas/Period' }
+        isDefault: { type: boolean }
+    EntryInput:
+      type: object
+      description: Nas requisições de escrita, propriedades adicionais são rejeitadas.
+      required: [name, kind, amount, frequency, start]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        kind: { type: string, enum: [income, expense] }
+        amount: { type: integer, format: int64, minimum: 1, maximum: 1000000000000, description: Centavos }
+        frequency: { type: string, enum: [once, monthly] }
+        start: { $ref: '#/components/schemas/Month' }
+        end: { anyOf: [{ $ref: '#/components/schemas/Month' }, { type: 'null' }] }
+        categoryId: { type: string, description: Categoria do mesmo tipo ou identificador reservado de Outros. }
+      example: { name: Aluguel, kind: expense, amount: 150000, frequency: monthly, start: '2026-11', categoryId: home }
+    Entry:
+      allOf:
+        - { $ref: '#/components/schemas/EntryInput' }
+        - type: object
+          required: [id, excludedMonths, markedMonths]
+          properties:
+            id: { type: string }
+            excludedMonths: { type: array, items: { $ref: '#/components/schemas/Month' } }
+            markedMonths: { type: array, items: { $ref: '#/components/schemas/Month' }, description: Pagamentos ou recebimentos conforme tipo. }
+    CategoryInput:
+      type: object
+      description: Nas requisições de escrita, propriedades adicionais são rejeitadas.
+      required: [name, icon, kind, color]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        icon: { type: string, description: Identificador selecionável pelo frontend. }
+        color: { type: string, enum: ['#5489b8', '#a18ac5', '#519a84', '#c58b69', '#c17886', '#69a7ae', '#8e9c62', '#a18b73'] }
+        kind: { type: string, enum: [income, expense] }
+      example: { name: Casa, icon: house, kind: expense, color: '#5489b8' }
+    Category:
+      allOf:
+        - { $ref: '#/components/schemas/CategoryInput' }
+        - type: object
+          required: [id, archived]
+          properties:
+            id: { type: string }
+            archived: { type: boolean }
+    EntryPage:
+      type: object
+      required: [revision, items, nextCursor]
+      properties:
+        revision: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/Entry' } }
+        nextCursor: { type: [string, 'null'] }
+    CategoryPage:
+      type: object
+      required: [revision, items, nextCursor]
+      properties:
+        revision: { type: string }
+        items: { type: array, items: { $ref: '#/components/schemas/Category' } }
+        nextCursor: { type: [string, 'null'] }
+    Planning:
+      type: object
+      required: [revision, month, period, income, expense, balance, blocks]
+      properties:
+        revision: { type: string }
+        month: { $ref: '#/components/schemas/Month' }
+        period: { $ref: '#/components/schemas/Period' }
+        income: { type: integer, format: int64 }
+        expense: { type: integer, format: int64 }
+        balance: { type: integer, format: int64 }
+        blocks:
+          type: array
+          items:
+            allOf:
+              - { $ref: '#/components/schemas/Period' }
+              - type: object
+                required: [amount]
+                properties: { amount: { type: integer, format: int64 } }
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, example: revision_conflict }
+        message: { type: string, example: Os dados foram alterados. Atualize e tente novamente. }
+  requestBodies:
+    Entry:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/EntryInput' }
+    Category:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/CategoryInput' }
+  responses:
+    DevelopmentSession:
+      description: Sessão fictícia local e identificação da conta
+      headers:
+        Cache-Control: { schema: { type: string, example: no-store } }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [bearer, deviceSession, name, email]
+            properties:
+              bearer: { type: string }
+              deviceSession: { type: string }
+              name: { type: string }
+              email: { type: string }
+    RevisionToken:
+      description: Revisão criptografada vinculada ao recurso e à identidade
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision]
+            properties: { revision: { type: string } }
+    PeriodVersion:
+      description: Período efetivo e revisão própria
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PeriodVersion' }
+    Entry:
+      description: Lançamento salvo
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision, entry]
+            properties:
+              revision: { type: string }
+              entry: { $ref: '#/components/schemas/ExportEntryV1' }
+    Category:
+      description: Categoria salva
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [revision, category]
+            properties:
+              revision: { type: string }
+              category: { $ref: '#/components/schemas/Category' }
+    BadRequest: { description: Dados inválidos, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Unauthorized: { description: Sessão ausente ou inválida, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: Acesso negado, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    NotFound: { description: Recurso não encontrado, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Conflict: { description: Conflito de revisão ou operação, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    InternalError: { description: Erro interno sem detalhes sensíveis, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    OutcomeUnknown: { description: Resultado desconhecido; repetir a operação idêntica com a mesma chave e revisão, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
