@@ -28,6 +28,18 @@ Não há correção apenas no código que prove a regra de “processada depois 
 
 API Gateway authorizer ou Lambda isoladamente não resolve a corrida: ambos também precisam serializar a decisão com a escrita/relógio e podem sofrer atraso entre autorização e persistência.
 
+### Decisão definitiva para publicação
+
+Não será declarada conformidade com o prazo real usando somente DynamoDB. O teste `internal/session/temporal_test.go` reproduz o contraexemplo: o backend captura `T−1s`, a requisição é serializada em `T+1s`, e `expiresAt > :now` continua verdadeiro porque o DynamoDB não conhece `T+1s`. O mesmo teste cobre processo pausado (amostragem após retorno rejeita) e relógios adiantado/atrasado (fronteira muda).
+
+Para o Rui pequeno, a opção de menor custo é **alterar a regra para uma margem operacional documentada**, com NTP monitorado, relógio monotônico, margem conservadora e limite mensurável de atraso. Isso não satisfaz a frase estrita “processada depois da expiração deve ser rejeitada” e precisa de aprovação explícita; não será adotado silenciosamente.
+
+Se a frase estrita for inegociável, a alternativa recomendada é uma autoridade temporal serializável. Ela deve decidir atividade, revogação e admissão em um ponto único com tempo confiável, emitir um fencing/revision token durável e registrar a admissão na transação financeira. Redis/ElastiCache com `TIME` + Lua é uma implementação possível, mas adiciona cluster pago, IAM, subnets, TLS, persistência, recuperação e sincronização com o DynamoDB. Um Lambda authorizer, API Gateway, TTL, SQS ou Step Functions sem essa serialização não resolve a prova e não deve ser tratado como solução.
+
+Nenhum desses recursos adicionais foi provisionado. A decisão de margem versus autoridade temporal, o limite de relógio/atraso e o orçamento operacional permanecem pendentes com infraestrutura e o centralizador.
+
+Impacto no Terraform: escolhendo margem, não há recurso novo; apenas alarmes de sincronização/saúde e configuração do limite. Escolhendo Redis/ElastiCache, serão necessários cluster ou Serverless, subnets privadas, security group, TLS/KMS, conectividade VPC da Lambda, segredo de autenticação e alarmes. A role precisará somente das permissões de conexão/autenticação aprovadas (`elasticache:Connect`, quando IAM auth for usado) e `kms:Decrypt` para a chave correspondente; a role DynamoDB permanece necessária para o registro durável da admissão. Os custos dependem da capacidade, horas/requests e retenção, e não foram estimados sem volume aprovado.
+
     ## Execução local com DynamoDB e Cognito reais
 
     Recursos de teste:
