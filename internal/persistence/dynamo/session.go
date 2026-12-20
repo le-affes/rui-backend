@@ -114,22 +114,33 @@ func (s *SessionStore) update(ctx context.Context, p identity.Principal, token s
 	}
 	expr := "SET #state=:revoked, #revision=#revision+:one"
 	condition := "#state=:active"
-	vals := map[string]types.AttributeValue{":active": sval("ACTIVE"), ":revoked": sval("REVOKED"), ":now": n(now.Unix()), ":one": n(1), ":expiry": n(now.Unix())}
-	names := map[string]string{"#state": "state", "#revision": "revision", "#expires": "expiresAt"}
+	vals := map[string]types.AttributeValue{":active": sval("ACTIVE"), ":one": n(1)}
+	names := map[string]string{"#state": "state", "#revision": "revision"}
 	if activity {
 		expr = "SET #last=:now, #expires=:new, #revision=#revision+:one"
 		condition = "#state=:active AND #expires > :expiry"
 		names["#last"] = "lastActivity"
 		names["#expires"] = "expiresAt"
+		vals[":now"] = n(now.Unix())
+		vals[":expiry"] = n(now.Unix())
 		vals[":new"] = n(now.Add(session.Inactivity).Unix())
+	} else {
+		vals[":revoked"] = sval("REVOKED")
 	}
 	c, ok := s.repo.client.(sessionClient)
 	if !ok {
-		return session.ErrInactive
+		return errors.New("dynamodb client lacks session writes")
 	}
 	_, e = c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: aws.String(s.repo.identityTable), Key: key(pk, sk), UpdateExpression: aws.String(expr), ConditionExpression: aws.String(condition), ExpressionAttributeNames: names, ExpressionAttributeValues: vals})
 	if e != nil {
-		return session.ErrInactive
+		var conditional *types.ConditionalCheckFailedException
+		if errors.As(e, &conditional) {
+			return session.ErrInactive
+		}
+		if errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+			return e
+		}
+		return fmt.Errorf("%w: %v", ErrOutcomeUnknown, e)
 	}
 	return nil
 }
