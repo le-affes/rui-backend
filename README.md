@@ -270,3 +270,7 @@ Verificação local desta etapa: `go test ./...` passou. Não foram executadas c
 `cmd/rui-lambda` agora carrega `RUI_CURSOR_KEY_SECRET_ARN` no Secrets Manager. O valor pode ser uma chave base64 ou JSON com `current` e `previous`; o cache por instância conserva chaves anteriores para rotação sem invalidar operações pendentes. O bootstrap `POST /api/v1/session` inicializa a conta DynamoDB de forma idempotente após JWT Cognito verificado e cria a sessão do dispositivo. O pacote `internal/deletion` fornece removedor Cognito idempotente para o worker de exclusão.
 
 A exclusão completa ainda requer o worker/infraestrutura para bloquear, limpar lotes financeiros e sessões, chamar `AdminDeleteUser`, preservar tombstones contra restauração e resolver backups/retenção. `go test ./...` passou; não houve chamadas AWS, deploy ou provisionamento.
+
+### Renovações tardias — limite demonstrado
+
+`SessionStore.Activity` usa uma única escrita condicional, sem leitura prévia: a sessão só é renovada quando `state=ACTIVE` e `expiresAt > agora`; logout marca `REVOKED`. Isso elimina reativação por estado obsoleto e cobre corridas, pausas locais e revogação concorrente. DynamoDB, porém, não oferece seu relógio para a expressão; o horário pode envelhecer antes da serialização. Portanto, a garantia de rejeitar uma renovação após 20 minutos reais não é demonstrável com DynamoDB sozinho. A documentação de infraestrutura registra as alternativas (margem operacional, autoridade temporal ou Redis/ElastiCache) e seus custos/consequências.

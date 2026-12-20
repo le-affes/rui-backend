@@ -14,6 +14,20 @@ O backend possui adaptador DynamoDB, handlers financeiros, verificador Cognito, 
 
 As sessões distribuídas rejeitam itens ausentes, revogados ou expirados e não reutilizam o identificador. A condição usa o horário do processo no instante da operação; como documentado na proposta temporal, DynamoDB não oferece predicado de relógio do servidor. Portanto, a garantia de rejeitar uma renovação que atravesse exatamente o prazo real ainda depende de uma autoridade temporal com limites de relógio/atraso aprovados. Essa limitação não é ocultada pelo código.
 
+### Correção de renovação tardia — decisão técnica
+
+`SessionStore.Activity` agora deriva a chave diretamente do token e executa um único `UpdateItem` condicional: `state = ACTIVE AND expiresAt > :now`. Não existe leitura prévia que possa ser pausada e depois reaplicada. Logout usa a mesma serialização condicional para marcar `REVOKED`; uma sessão terminal nunca retorna a `ACTIVE`. Polling continua usando apenas `Check`.
+
+O ponto de autorização do backend é a serialização bem-sucedida dessa escrita condicional. Se ela ocorre antes do prazo observado pelo processo, a atividade é aceita; se ocorre depois do prazo que o processo conhece, é rejeitada. Isso garante concorrência de estado, revogação e pausas locais, mas **não garante o prazo em tempo real**: o horário `:now` pode envelhecer entre a chamada e a serialização no DynamoDB, e o DynamoDB não expõe seu relógio em uma expressão condicional. Relógios divergentes, partições de rede e respostas perdidas permanecem dentro dessa limitação. Uma resposta perdida deve repetir a mesma operação; não se cria uma nova autorização depois de terminal.
+
+Não há correção apenas no código que prove a regra de “processada depois da expiração” em tempo real usando somente DynamoDB. Alternativas concretas para infraestrutura:
+
+1. **Aceitar uma margem operacional**: relógio NTP monitorado, margem conservadora e limite de atraso documentado. Não acrescenta recurso pago, mas não oferece garantia absoluta.
+2. **Autoridade temporal serializável**: serviço que amostre tempo confiável e grave a decisão de admissão/fencing atomicamente. Oferece a semântica aprovada, porém exige componente adicional, alta disponibilidade, observabilidade e custo a dimensionar pela taxa de atividade/admissão.
+3. **Datastore com relógio e script atômico**, como Redis/ElastiCache: `TIME` + Lua pode serializar expiração e revogação, mas acrescenta cluster pago, operação, persistência, recuperação e ainda requer registro durável da admissão no DynamoDB.
+
+API Gateway authorizer ou Lambda isoladamente não resolve a corrida: ambos também precisam serializar a decisão com a escrita/relógio e podem sofrer atraso entre autorização e persistência.
+
     ## Execução local com DynamoDB e Cognito reais
 
     Recursos de teste:
@@ -141,7 +155,7 @@ As sessões distribuídas rejeitam itens ausentes, revogados ou expirados e não
 
     Criar ponto de entrada Lambda e adaptador entre eventos API Gateway e handlers HTTP; `cmd/rui` atual é apenas servidor local fictício. Definir formato de evento, rotas, cabeçalhos, corpos, erros, CORS e limites de tempo e tamanho, especialmente para exportação JSON v1. Carregar configuração e segredos com segurança, reutilizar clientes AWS quando apropriado e não depender da memória de uma instância para sessão ou dados. Testar múltiplas instâncias, reinicialização e resultados desconhecidos.
 
-    A role da API precisará das ações DynamoDB pertinentes aos itens acessados — `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` e `ConditionCheckItem` — limitadas às tabelas e operações aprovadas. O DynamoDB autoriza as ações individuais da transação. [AWS: permissões por item em transações](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/specifying-conditions.html). Definir timeout, memória, concorrência e limites após testes.
+    A role da API precisará das ações DynamoDB pertinentes aos itens acessados — `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem`, `TransactGetItems` e `TransactWriteItems` — limitadas às tabelas e operações aprovadas. `ConditionCheck` é uma operação dentro de `TransactWriteItems`, não uma ação IAM separada. Definir timeout, memória, concorrência e limites após testes.
 
     ## Criptografia e segredos
 

@@ -102,21 +102,23 @@ func (s *SessionStore) Revoke(ctx context.Context, p identity.Principal, token s
 	return s.update(ctx, p, token, false)
 }
 func (s *SessionStore) update(ctx context.Context, p identity.Principal, token string, activity bool) error {
-	item, e := s.item(ctx, p, token)
+	pk, sk, e := sessionKey(p, token)
 	if e != nil {
 		return e
 	}
-	pk := item["pk"].(*types.AttributeValueMemberS).Value
-	sk := item["sk"].(*types.AttributeValueMemberS).Value
+	// The conditional update is the single DynamoDB serialization point. A
+	// read-before-write would let a paused process carry stale session state.
 	now := s.now()
-	if e = checkSessionItem(item, now); e != nil {
-		return e
+	if now.IsZero() {
+		return session.ErrInactive
 	}
 	expr := "SET #state=:revoked, #revision=#revision+:one"
+	condition := "#state=:active"
 	vals := map[string]types.AttributeValue{":active": sval("ACTIVE"), ":revoked": sval("REVOKED"), ":now": n(now.Unix()), ":one": n(1), ":expiry": n(now.Unix())}
 	names := map[string]string{"#state": "state", "#revision": "revision", "#expires": "expiresAt"}
 	if activity {
 		expr = "SET #last=:now, #expires=:new, #revision=#revision+:one"
+		condition = "#state=:active AND #expires > :expiry"
 		names["#last"] = "lastActivity"
 		names["#expires"] = "expiresAt"
 		vals[":new"] = n(now.Add(session.Inactivity).Unix())
@@ -125,11 +127,23 @@ func (s *SessionStore) update(ctx context.Context, p identity.Principal, token s
 	if !ok {
 		return session.ErrInactive
 	}
-	_, e = c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: aws.String(s.repo.identityTable), Key: key(pk, sk), UpdateExpression: aws.String(expr), ConditionExpression: aws.String("#state=:active AND #expires > :expiry"), ExpressionAttributeNames: names, ExpressionAttributeValues: vals})
+	_, e = c.UpdateItem(ctx, &dynamodb.UpdateItemInput{TableName: aws.String(s.repo.identityTable), Key: key(pk, sk), UpdateExpression: aws.String(expr), ConditionExpression: aws.String(condition), ExpressionAttributeNames: names, ExpressionAttributeValues: vals})
 	if e != nil {
 		return session.ErrInactive
 	}
 	return nil
+}
+func sessionKey(p identity.Principal, token string) (string, string, error) {
+	pk, err := principalKey(p)
+	if err != nil {
+		return "", "", session.ErrInactive
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil || len(raw) != 32 {
+		return "", "", session.ErrInactive
+	}
+	h := sha256.Sum256(raw)
+	return pk, "SESSION#" + base64.RawURLEncoding.EncodeToString(h[:]), nil
 }
 func checkSessionItem(item map[string]types.AttributeValue, now time.Time) error {
 	st, ok := item["state"].(*types.AttributeValueMemberS)
