@@ -24,6 +24,17 @@ security:
   - cognito: []
     deviceSession: []
 paths:
+  /session:
+    post:
+      summary: Criar sessão de dispositivo após JWT Cognito verificado
+      description: Não exige X-Device-Session; a sessão expira após 20 minutos e não é renovada por polling.
+      responses:
+        '201':
+          description: Segredo da sessão do dispositivo (mantenha somente em memória)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeviceSession' }
+        '401': { description: JWT inválido ou conta inativa }
   /_dev/register:
     servers: [{ url: / }]
     post:
@@ -535,6 +546,11 @@ components:
       description: Cursor assinado com validade de cinco minutos, associado ao usuário, filtro, limite e revisão; não é criptografado. Alteração dos dados retorna 409 e exige reiniciar a leitura.
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
   schemas:
+    DeviceSession:
+      type: object
+      required: [deviceSession]
+      properties:
+        deviceSession: { type: string, minLength: 43, maxLength: 43 }
     ExportV1:
       type: object
       required: [version, entries, periods, categories]

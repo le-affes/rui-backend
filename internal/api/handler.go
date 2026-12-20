@@ -25,6 +25,9 @@ type Authenticator interface {
 type ActivityRecorder interface {
 	RecordActivity(context.Context, *http.Request, identity.Principal) error
 }
+type SessionStarter interface {
+	StartSession(context.Context, *http.Request) (string, error)
+}
 
 type Handler struct {
 	auth     Authenticator
@@ -113,6 +116,22 @@ type principalKey struct{}
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/api/v1/session" && r.Method == http.MethodPost {
+		starter, ok := h.auth.(SessionStarter)
+		if !ok {
+			writeServiceError(w, service.ErrUnauthorized)
+			return
+		}
+		token, err := starter.StartSession(r.Context(), r)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, struct {
+			DeviceSession string `json:"deviceSession"`
+		}{token})
+		return
+	}
 	p, err := h.auth.Authenticate(r.Context(), r)
 	if err != nil {
 		writeServiceError(w, err)

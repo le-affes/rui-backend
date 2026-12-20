@@ -18,6 +18,7 @@ type Verifier interface {
 	Verify(context.Context, string) (identity.Principal, error)
 }
 type Sessions interface {
+	Start(context.Context, identity.Principal) (string, error)
 	Check(context.Context, identity.Principal, string) error
 	Activity(context.Context, identity.Principal, string) error
 }
@@ -81,4 +82,25 @@ func (a *Authenticator) RecordActivity(ctx context.Context, r *http.Request, p i
 		return service.ErrUnauthorized
 	}
 	return nil
+}
+
+// StartSession authenticates Cognito and creates a new per-device secret. The
+// caller does not send X-Device-Session for this bootstrap operation.
+func (a *Authenticator) StartSession(ctx context.Context, r *http.Request) (string, error) {
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return "", service.ErrUnauthorized
+	}
+	parts := strings.Fields(headers[0])
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		return "", service.ErrUnauthorized
+	}
+	p, err := a.verifier.Verify(ctx, parts[1])
+	if err != nil || !p.Valid() {
+		return "", service.ErrUnauthorized
+	}
+	if err = a.accounts.CheckActive(ctx, p); err != nil {
+		return "", service.ErrUnauthorized
+	}
+	return a.sessions.Start(ctx, p)
 }
