@@ -14,6 +14,9 @@ type DeletionStore interface {
 	Begin(context.Context, identity.Principal, string, string) error
 	DeleteBatch(context.Context, identity.Principal, string, string, int) (bool, error)
 }
+type SessionBatchDeleter interface {
+	DeleteSessionsBatch(context.Context, identity.Principal, string, string, int) (bool, error)
+}
 
 // IdentityRemover must safely repeat deletion after timeouts, treating an
 // already-absent identity as success. No Cognito implementation is provided.
@@ -59,6 +62,22 @@ func (d *Deletion) Step(ctx context.Context, p identity.Principal, epoch, deleti
 	progress := DeletionProgress{FinancialDataRemoved: removed}
 	if !removed {
 		return progress, nil
+	}
+	if sessions, ok := d.store.(SessionBatchDeleter); ok {
+		done := false
+		for i := 0; i < 100; i++ {
+			var e error
+			done, e = sessions.DeleteSessionsBatch(ctx, p, epoch, deletionID, batch)
+			if e != nil {
+				return progress, e
+			}
+			if done {
+				break
+			}
+		}
+		if !done {
+			return progress, ErrOutcomeUnknown
+		}
 	}
 	if err := d.identity.Remove(ctx, p, deletionID); err != nil {
 		return progress, err

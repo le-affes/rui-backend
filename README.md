@@ -257,10 +257,16 @@ A pasta `.cache/` é ignorada pelo Git. Não foram provisionados recursos AWS, n
 
 Foram adicionados verificador JWT Cognito (`internal/auth/cognito.go`), sessões por dispositivo no DynamoDB (`internal/persistence/dynamo/session.go`), leitura forte do estado da conta, composição configurável (`internal/runtime/runtime.go`) e entrada API Gateway/Lambda (`cmd/rui-lambda`, `internal/lambdahttp`). O `cmd/rui` permanece fictício, em loopback, e não deve ser usado como produção.
 
-Para executar a composição Lambda, o Terraform deverá fornecer `RUI_DATA_TABLE`, `RUI_IDENTITY_TABLE`, `RUI_COGNITO_ISSUER`, `RUI_COGNITO_CLIENT_ID` e `RUI_CURSOR_KEY` (base64 com pelo menos 32 bytes). A região vem da configuração padrão do SDK. Nenhuma dessas variáveis deve conter credenciais ou ser registrada em logs.
+Para executar a composição Lambda, o Terraform deverá fornecer `RUI_DATA_TABLE`, `RUI_IDENTITY_TABLE`, `RUI_COGNITO_ISSUER`, `RUI_COGNITO_CLIENT_ID` e `RUI_CURSOR_KEY_SECRET_ARN`. O segredo é carregado do Secrets Manager e pode conter a chave atual e anteriores para rotação. A região vem da configuração padrão do SDK. Nenhuma dessas variáveis deve conter credenciais ou ser registrada em logs.
 
 Permissões mínimas da role da API: `dynamodb:GetItem`, `Query`, `TransactGetItems`, `TransactWriteItems`, `PutItem` e `UpdateItem`, restritas às duas tabelas e às ações efetivamente usadas; `kms:Decrypt` somente se a configuração/segredo for cifrado por KMS. A role não precisa de permissões Cognito para validar JWT via JWKS. API Gateway precisa apenas invocar a Lambda; CloudWatch Logs deve ter retenção definida e filtros para não registrar tokens ou dados financeiros.
 
 Limitações conhecidas: a sessão DynamoDB usa condição `expiresAt > agora` calculada pelo processo; sem relógio/atraso limitados não há prova de rejeição no instante exato de 20 minutos. TTL é somente limpeza. Operações já autorizadas continuam podendo terminar após logout/expiração, conforme decisão aprovada. Exclusão Cognito, backups/restauração, rotação operacional de segredos e Terraform ainda pertencem à infraestrutura e não foram provisionados.
 
 Verificação local desta etapa: `go test ./...` passou. Não foram executadas chamadas AWS nem recursos provisionados.
+
+### Atualização de infraestrutura — 20/12/2026
+
+`cmd/rui-lambda` agora carrega `RUI_CURSOR_KEY_SECRET_ARN` no Secrets Manager. O valor pode ser uma chave base64 ou JSON com `current` e `previous`; o cache por instância conserva chaves anteriores para rotação sem invalidar operações pendentes. O bootstrap `POST /api/v1/session` inicializa a conta DynamoDB de forma idempotente após JWT Cognito verificado e cria a sessão do dispositivo. O pacote `internal/deletion` fornece removedor Cognito idempotente para o worker de exclusão.
+
+A exclusão completa ainda requer o worker/infraestrutura para bloquear, limpar lotes financeiros e sessões, chamar `AdminDeleteUser`, preservar tombstones contra restauração e resolver backups/retenção. `go test ./...` passou; não houve chamadas AWS, deploy ou provisionamento.

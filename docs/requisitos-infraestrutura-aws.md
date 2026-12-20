@@ -2,7 +2,7 @@
 
     Análise do código em `C:\Users\leand\Documents\GitHub\rui-backend`, em 19/12/2026. Este documento é uma proposta para alinhamento; não autoriza provisionamento nem afirma que os componentes pendentes estejam implementados.
 
-O backend possui adaptador DynamoDB, handlers financeiros, verificador Cognito, sessões distribuídas e composição Lambda. A integração de produção é opt-in por configuração e não provisiona nem altera recursos AWS. O servidor `cmd/rui` continua sendo somente o ambiente fictício em loopback.
+O backend possui adaptador DynamoDB, handlers financeiros, verificador Cognito, sessões distribuídas, bootstrap idempotente de conta e composição Lambda. A integração de produção é opt-in por configuração e não provisiona nem altera recursos AWS. O servidor `cmd/rui` continua sendo somente o ambiente fictício em loopback.
 
 ## Implementação entregue nesta etapa
 
@@ -168,13 +168,17 @@ As sessões distribuídas rejeitam itens ausentes, revogados ou expirados e não
 
     O backend agora contém a composição de produção, sem provisionamento: verificador Cognito RS256 via JWKS (`internal/auth/cognito.go`), sessões por dispositivo no DynamoDB (`internal/persistence/dynamo/session.go`), composição (`internal/runtime/runtime.go`) e entrada API Gateway HTTP API v2 (`cmd/rui-lambda` e `internal/lambdahttp`). `cmd/rui` continua exclusivamente fictício e restrito a loopback.
 
-    A Lambda exige `RUI_DATA_TABLE`, `RUI_IDENTITY_TABLE`, `RUI_COGNITO_ISSUER`, `RUI_COGNITO_CLIENT_ID` e `RUI_CURSOR_KEY` (base64, mínimo 32 bytes). A região vem da configuração padrão do SDK. Segredos e credenciais não devem ser versionados nem registrados.
+    A Lambda exige `RUI_DATA_TABLE`, `RUI_IDENTITY_TABLE`, `RUI_COGNITO_ISSUER`, `RUI_COGNITO_CLIENT_ID` e `RUI_CURSOR_KEY_SECRET_ARN`. O segredo retornado pelo ARN pode ser uma chave base64 ou JSON `{ "current": "...", "previous": ["..."] }`; a chave atual e até quatro anteriores são mantidas para não invalidar cursores e operações pendentes durante rotação. O carregamento é cacheado por cinco minutos por instância. A região vem da configuração padrão do SDK. Segredos e credenciais não devem ser versionados nem registrados.
 
-    Para o Terraform: duas tabelas DynamoDB com `pk`/`sk` string, User Pool e App Client Cognito, Lambda Go, API Gateway HTTP API v2, CloudWatch Logs com retenção, KMS e Secrets Manager ou SSM SecureString. A role da API precisa de `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem`, `TransactGetItems` e `TransactWriteItems`, limitadas às tabelas; `kms:Decrypt` somente para a chave do segredo. API Gateway precisa invocar a Lambda. Exclusão deve usar role separada, incluindo `cognito-idp:AdminDeleteUser` apenas no User Pool correto.
+    Para o Terraform: duas tabelas DynamoDB com `pk`/`sk` string, User Pool e App Client Cognito, Lambda Go, API Gateway HTTP API v2, CloudWatch Logs com retenção, KMS e Secrets Manager. A role da API precisa de `secretsmanager:GetSecretValue` restrito ao ARN do segredo e, se houver KMS customizada, `kms:Decrypt` somente para essa chave; também precisa de `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem`, `TransactGetItems` e `TransactWriteItems`, limitadas às tabelas. API Gateway precisa invocar a Lambda. Exclusão deve usar role separada, incluindo `cognito-idp:AdminDeleteUser` apenas no User Pool correto.
 
     A sessão rejeita itens ausentes, expirados ou revogados e não reutiliza identificadores. O DynamoDB não oferece relógio do servidor: a condição `expiresAt > agora` usa o horário do processo. Sem limites aprovados de desvio e atraso, não há prova de rejeição no instante exato de 20 minutos para mensagens atrasadas; TTL é apenas limpeza. Operações admitidas enquanto ativas podem terminar após logout/expiração, conforme decisão aprovada.
 
-    Dependem ainda de infraestrutura: Terraform, Cognito provisionado, rotação operacional de chaves, backups/restauração, worker de exclusão coordenada, retenção de idempotência e testes AWS de produção. `go test ./...` passou localmente; nenhum recurso AWS foi provisionado ou alterado.
+    O bootstrap `POST /api/v1/session` verifica o JWT, inicializa identidade, META e categorias padrão com `InitializeAccount` idempotente por identidade/época e só então cria a sessão do dispositivo. Uma identidade marcada `DELETING` nunca é recriada, inclusive após restauração.
+
+    A exclusão é retomável: bloquear identidade e META como `DELETING`, limpar a partição financeira e as sessões em lotes condicionais, chamar `AdminDeleteUser` de forma idempotente (usuário ausente é sucesso) e preservar o tombstone fora da partição restaurável. A conclusão global não deve ser declarada até resolver Cognito, dados, backups e retenção; restauração precisa reaplicar época e tombstones antes de autorizar.
+
+    Dependem ainda de infraestrutura: Terraform, Cognito provisionado, política de backups/restauração, worker durável de exclusão coordenada, retenção de idempotência e testes AWS de produção. `go test ./...` passou localmente; nenhum recurso AWS foi provisionado ou alterado.
 
     ## Decisões para infraestrutura e backend
 

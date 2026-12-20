@@ -28,6 +28,9 @@ type Sessions interface {
 type AccountGuard interface {
 	CheckActive(context.Context, identity.Principal) error
 }
+type AccountInitializer interface {
+	Initialize(context.Context, identity.Principal) error
+}
 
 type Authenticator struct {
 	verifier Verifier
@@ -98,6 +101,11 @@ func (a *Authenticator) StartSession(ctx context.Context, r *http.Request) (stri
 	p, err := a.verifier.Verify(ctx, parts[1])
 	if err != nil || !p.Valid() {
 		return "", service.ErrUnauthorized
+	}
+	if initializer, ok := a.accounts.(AccountInitializer); ok {
+		if err = initializer.Initialize(ctx, p); err != nil {
+			return "", service.ErrUnauthorized
+		}
 	}
 	if err = a.accounts.CheckActive(ctx, p); err != nil {
 		return "", service.ErrUnauthorized

@@ -16,6 +16,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19 h1:FUzXHjsc4tzvrPRCoY
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19/go.mod h1:S94UR9WHx1p0gigea7Xh02I/0VLnCSNOnMqSJXtCOtM=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19 h1:zcdMrup6257dWZ7NJJ3/a6e0M1uB4nAO/5dxLE18/zY=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19/go.mod h1:K6c7OLSfgNbxGUsFdBXNFuzpWHiFeLSfJXLcxkDxXlA=
+github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.49.2 h1:yn5kBQseo3kjnPlTvCKakrJL1asUuaMOjD+60pAsuaY=
+github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.49.2/go.mod h1:mHET0a9qgZZRYx+SZVlQxiAi2AEM2ms+oNkmuSFMZKo=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.1 h1:6xA9hypgM+tfoLYnTcRoumlruugpqly0AXopZFfbNm8=
 github.com/aws/aws-sdk-go-v2/service/dynamodb v1.76.1/go.mod h1:T2xZjqTiVq4EBHOJ9G7we0ipgK0Ef+ylJuPNB0bNjZg=
 github.com/aws/aws-sdk-go-v2/service/dynamodbstreams v1.50.1 h1:QixVO+fDOByvK0JlB6vESO77RSO/ZUaM8qc6A07/ao0=
@@ -26,6 +28,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.18 h1:JHf
 github.com/aws/aws-sdk-go-v2/service/internal/endpoint-discovery v1.13.18/go.mod h1:v9D8C3HNDg+yuuCWfqdkJHxPmujDrkX65bHnX2UqIo0=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19 h1:+pAMqlvn01vzCVdH7g9vDs25lDdyBGHMSOfXjyQ8LCE=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19/go.mod h1:POkO2BzXkgOkN5PZpsxwx49C1ivEZIVZvbUvAIPXhGo=
+github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.44.2 h1:FLe010M9ARXddf0bcS3QPKGv674hofC2avslyt/TEoQ=
+github.com/aws/aws-sdk-go-v2/service/secretsmanager v1.44.2/go.mod h1:v2RPY2DZKoDBk6xVFELvo5xTnUFJNoC4S385MwpXELw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.2 h1:MG3WCNKQcQtY36lc/gNTcqjzRcMoa/7y65X2BRaXF6Q=
 github.com/aws/aws-sdk-go-v2/service/signin v1.16.2/go.mod h1:3CUixXnp9Szg2HSciAwUloTEc1Pj/1F8AgEFuEddAOA=
 github.com/aws/aws-sdk-go-v2/service/sso v1.41.2 h1:V1fh0HRIej5ulGTjWQYk2uCBr6zFWSnrTfQ/LOSP6jc=
